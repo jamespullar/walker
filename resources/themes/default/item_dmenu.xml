@@ -8,6 +8,21 @@
     <property name="orientation">horizontal</property>
     <property name="spacing">10</property>
     <child>
+      <object class="GtkImage" id="ItemImage">
+        <style>
+          <class name="item-image"></class>
+        </style>
+        <property name="icon-size">large</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkLabel" id="ItemImageFont">
+        <style>
+          <class name="item-image"></class>
+        </style>
+      </object>
+    </child>
+    <child>
       <object class="GtkBox" id="ItemTextBox">
         <style>
           <class name="item-text-box"></class>

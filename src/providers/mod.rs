@@ -7,7 +7,7 @@ use std::{
 };
 
 use gtk4::{
-    Builder, Image, Label, ListItem, Picture, gdk,
+    Builder, IconTheme, Image, Label, ListItem, Picture, gdk,
     gio::{self, prelude::FileExtManual},
     glib,
     prelude::WidgetExt,
@@ -177,7 +177,20 @@ pub fn shared_image_transformer(b: &Builder, _: &ListItem, item: &Item) {
         }
 
         if !Path::new(&item.icon).is_absolute() {
-            image.set_icon_name(Some(&item.icon));
+            // Try fallback icons (comma-separated list)
+            let display = image.display();
+            let icon_theme = IconTheme::for_display(&display);
+
+            for icon_name in item.icon.split(',') {
+                let icon_name = icon_name.trim();
+                if !icon_name.is_empty() && icon_theme.has_icon(icon_name) {
+                    image.set_icon_name(Some(icon_name));
+                    return;
+                }
+            }
+
+            // No valid icon found in fallback list, hide the image
+            image.set_visible(false);
             return;
         };
 

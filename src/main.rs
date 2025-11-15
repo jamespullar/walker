@@ -8,10 +8,10 @@ mod renderers;
 mod state;
 mod theme;
 mod ui;
-use gtk4::gio::prelude::{ApplicationCommandLineExt, DataInputStreamExtManual, SettingsExt};
+use gtk4::gio::prelude::{ApplicationCommandLineExt, InputStreamExtManual, SettingsExt};
 use gtk4::gio::{self, ApplicationCommandLine, ApplicationHoldGuard};
 use gtk4::glib::Priority;
-use gtk4::prelude::{EditableExt, EntryExt};
+use gtk4::prelude::EntryExt;
 
 use config::get_config;
 use state::init_app_state;
@@ -498,41 +498,132 @@ fn handle_command_line(app: &Application, cmd: &ApplicationCommandLine) -> i32 {
             }
 
             let stdin = cmd.stdin();
-            let data_stream = gio::DataInputStream::new(&stdin.unwrap());
+            let input_stream = stdin.unwrap();
 
-            async fn read_lines_async(stream: Rc<gio::DataInputStream>, items: gio::ListStore) {
-                let mut i = 0;
+            struct DmenuMetadata {
+                text: String,
+                icon: Option<String>,
+                meta: Option<String>,
+                state: Vec<String>,
+            }
+
+            fn parse_dmenu_metadata(line: &str) -> DmenuMetadata {
+                let mut metadata = DmenuMetadata {
+                    text: String::new(),
+                    icon: None,
+                    meta: None,
+                    state: Vec::new(),
+                };
+
+                if let Some(null_pos) = line.find('\0') {
+                    metadata.text = line[..null_pos].to_string();
+                    let fields = &line[null_pos + 1..];
+
+                    let parts: Vec<&str> = fields.split('\x1f').collect();
+
+                    for chunk in parts.chunks(2) {
+                        if chunk.len() == 2 {
+                            match chunk[0] {
+                                "icon" => {
+                                    let icon_data = chunk[1]
+                                        .strip_prefix("thumbnail://")
+                                        .unwrap_or(chunk[1]);
+                                    metadata.icon = Some(icon_data.to_string());
+                                }
+                                "meta" => {
+                                    metadata.meta = Some(chunk[1].to_string());
+                                }
+                                "urgent" if chunk[1] == "true" => {
+                                    metadata.state.push("urgent".to_string());
+                                }
+                                "active" if chunk[1] == "true" => {
+                                    metadata.state.push("active".to_string());
+                                }
+                                "nonselectable" if chunk[1] == "true" => {
+                                    metadata.state.push("nonselectable".to_string());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                } else {
+                    metadata.text = line.to_string();
+                }
+
+                metadata
+            }
+
+            fn create_dmenu_item(metadata: DmenuMetadata, index: i32) -> QueryResponse {
+                let mut item = query_response::Item::new();
+                item.text = metadata.text;
+
+                if let Some(icon) = metadata.icon {
+                    item.icon = icon;
+                }
+
+                if let Some(meta) = metadata.meta {
+                    // Add meta search terms to subtext for fuzzy matching
+                    item.subtext = meta;
+                }
+
+                if !metadata.state.is_empty() {
+                    item.state = metadata.state;
+                }
+
+                item.provider = "dmenu".to_string();
+                item.score = 1000000 - index;
+                item.actions = vec!["select".to_string()];
+
+                let mut response = QueryResponse::new();
+                response.item = protobuf::MessageField::some(item);
+                response
+            }
+
+            fn process_line_buffer(buffer: Vec<u8>, index: &mut i32, items: &gio::ListStore) {
+                if let Ok(line) = String::from_utf8(buffer) {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        let metadata = parse_dmenu_metadata(line);
+                        let response = create_dmenu_item(metadata, *index);
+                        items.append(&QueryResponseObject::new(response));
+                        *index += 1;
+                    }
+                }
+            }
+
+            async fn read_lines_async(stream: Rc<gio::InputStream>, items: gio::ListStore) {
+                let mut index = 0;
+                let mut buffer = Vec::new();
 
                 loop {
-                    match stream.read_line_utf8_future(Priority::DEFAULT).await {
-                        Ok(Some(line)) => {
-                            if line.is_empty() {
+                    // Read in chunks to preserve null bytes
+                    let chunk = vec![0u8; 4096];
+                    match stream.read_future(chunk, Priority::DEFAULT).await {
+                        Ok((chunk, bytes_read)) => {
+                            if bytes_read == 0 {
+                                // EOF - process remaining buffer if any
+                                if !buffer.is_empty() {
+                                    process_line_buffer(std::mem::take(&mut buffer), &mut index, &items);
+                                }
+                                set_keybind_hint();
                                 break;
                             }
 
-                            let line = line.trim();
-
-                            if !line.is_empty() {
-                                let mut item = query_response::Item::new();
-                                item.text = line.to_string();
-                                item.provider = "dmenu".to_string();
-                                item.score = 1000000 - i;
-                                item.actions = vec!["select".to_string()];
-
-                                let mut response = QueryResponse::new();
-                                response.item = protobuf::MessageField::some(item);
-
-                                items.append(&QueryResponseObject::new(response));
+                            for &byte in &chunk[..bytes_read] {
+                                if byte == b'\n' {
+                                    // End of line - process buffer
+                                    process_line_buffer(std::mem::take(&mut buffer), &mut index, &items);
+                                } else {
+                                    // Not a newline, accumulate in buffer
+                                    buffer.push(byte);
+                                }
                             }
-
-                            i += 1;
                         }
-                        Ok(None) => {
+                        Err(_) => {
+                            if !buffer.is_empty() {
+                                process_line_buffer(std::mem::take(&mut buffer), &mut index, &items);
+                            }
                             set_keybind_hint();
-                            break;
-                        }
-                        Err(e) => {
-                            eprintln!("Error reading: {e}");
                             break;
                         }
                     }
@@ -540,7 +631,7 @@ fn handle_command_line(app: &Application, cmd: &ApplicationCommandLine) -> i32 {
             }
 
             glib::spawn_future_local(async move {
-                read_lines_async(Rc::new(data_stream), items).await;
+                read_lines_async(Rc::new(input_stream), items).await;
             });
         });
 

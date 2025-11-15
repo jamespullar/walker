@@ -724,6 +724,11 @@ pub fn activate(item_option: Option<QueryResponse>, provider: &str, query: &str,
     if let Some(item) = item_option {
         match provider {
             "dmenu" => {
+                // Prevent activation of nonselectable items (e.g., headers)
+                if item.item.state.iter().any(|s| s == "nonselectable") {
+                    return;
+                }
+
                 let mut res = item.item.text.clone();
 
                 if is_index() {
